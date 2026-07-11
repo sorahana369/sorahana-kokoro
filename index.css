@@ -1,0 +1,111 @@
+// Vercel Serverless Function
+// POST /api/summarize
+// body: { answers: {...} }
+// Anthropicの APIキーはこのファイル（サーバー側）でのみ使用し、
+// ブラウザには一切送信されません。Vercelの Environment Variables に
+// ANTHROPIC_API_KEY を設定してください。
+
+export default async function handler(req, res) {
+  if (req.method !== "POST") {
+    res.setHeader("Allow", "POST");
+    return res.status(405).json({ error: "Method not allowed" });
+  }
+
+  const apiKey = process.env.ANTHROPIC_API_KEY;
+  if (!apiKey) {
+    return res
+      .status(500)
+      .json({ error: "ANTHROPIC_API_KEY が設定されていません（Vercelの環境変数を確認してください）" });
+  }
+
+  const { answers } = req.body || {};
+  if (!answers) {
+    return res.status(400).json({ error: "answers is required" });
+  }
+
+  const factsText = (answers.facts || []).length
+    ? answers.facts.join(" / ")
+    : "（特になし）";
+  const imagText = (answers.imaginations || []).length
+    ? answers.imaginations.join(" / ")
+    : "（特になし）";
+  const stepsText =
+    [...(answers.steps || []), answers.stepsOther].filter(Boolean).join(" / ") ||
+    "（特になし）";
+
+  const prompt = `あなたは「そらはな」という、自己理解を大切にする優しいセルフケアワークのAIです。
+未来を占うのではなく、今この人の心を整理し、少し安心してもらうことが目的です。
+診断や決めつけはせず、共感的で穏やかな日本語で、丁寧語（です・ます調）を使ってください。
+以下はユーザーがワークに入力した内容です。
+
+【一番苦しいこと】${answers.worst || "（未記入）"}
+【身体の苦しさの場所】${answers.bodyPart === "その他" ? answers.bodyOther : answers.bodyPart || "（未記入）"}
+【苦しさの点数（10点満点）】${answers.painLevel ?? "（未記入）"}
+【今の気持ちに近いもの】${answers.emotion || "（未記入）"}
+【自由に書き出したこと】${answers.freewrite || "（未記入）"}
+【事実】${factsText}
+【想像・不安】${imagText}
+【何が怖いか】${answers.afraid || "（未記入）"}
+【何を守ろうとしているか】${answers.protect || "（未記入）"}
+【本当はどうしてほしいか】${answers.want || "（未記入）"}
+【今一番言ってほしい言葉】${answers.wordsNeeded || "（未記入）"}
+【親友になんと声をかけるか】${answers.friend || "（未記入）"}
+【半年後の私からの言葉】${answers.futureHalfYear || "（未記入）"}
+【今日できる一歩】${stepsText}
+
+上記をもとに、次の6項目それぞれを1〜2文の短い日本語でまとめてください。
+説教にならないよう、寄り添う言葉を選んでください。
+出力は次のJSON形式のみとし、前置きや説明、コードブロックの記号は一切つけないでください。
+
+{
+  "nowState": "今の状態のやさしい要約",
+  "heartOrganize": "心の整理（何を感じ、何を大切にしているか）",
+  "factVsImagination": "事実と想像の整理についての一言",
+  "whatIsNeeded": "今この人に必要なこと",
+  "todayStep": "今日の一歩への後押し",
+  "omamoriMessage": "お守りカードに載せる、短く温かい一言（20文字前後）"
+}`;
+
+  try {
+    const response = await fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-api-key": apiKey,
+        "anthropic-version": "2023-06-01",
+      },
+      body: JSON.stringify({
+        model: "claude-sonnet-4-6",
+        max_tokens: 1000,
+        messages: [{ role: "user", content: prompt }],
+      }),
+    });
+
+    if (!response.ok) {
+      const errText = await response.text();
+      console.error("Anthropic API error:", response.status, errText);
+      return res.status(502).json({ error: "AIの応答取得に失敗しました" });
+    }
+
+    const data = await response.json();
+    const text = (data.content || [])
+      .filter((b) => b.type === "text")
+      .map((b) => b.text)
+      .join("\n")
+      .replace(/```json|```/g, "")
+      .trim();
+
+    let parsed;
+    try {
+      parsed = JSON.parse(text);
+    } catch (parseErr) {
+      console.error("JSON parse error:", parseErr, text);
+      return res.status(502).json({ error: "AIの応答形式が不正でした" });
+    }
+
+    return res.status(200).json({ summary: parsed });
+  } catch (err) {
+    console.error("summarize handler error:", err);
+    return res.status(500).json({ error: "サーバーエラーが発生しました" });
+  }
+}
